@@ -1,5 +1,5 @@
-# github/gitignore @ 57286c3887203259752b747db94e6c3ad10ec53d
-# vendored 2026-08-09T19:46:16Z
+# github/gitignore @ 356fd7baab4c05e092194a41f64dbd5afc8817e4
+# vendored 2026-09-20T19:17:43Z
 AL
 Actionscript
 Ada
