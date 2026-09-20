@@ -44,7 +44,9 @@ func (e *UnknownNameError) Error() string {
 	if len(e.Suggestions) > 0 {
 		msg.WriteString("\n\nDid you mean:\n")
 		for _, s := range e.Suggestions {
-			msg.WriteString("  " + s + "\n")
+			msg.WriteString("  ")
+			msg.WriteString(s)
+			msg.WriteString("\n")
 		}
 		msg.WriteString("\nRun `igo list` to see everything available.")
 	} else {
