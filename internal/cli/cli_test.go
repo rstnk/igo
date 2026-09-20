@@ -44,7 +44,7 @@ func TestGenerateWritesFile(t *testing.T) {
 		t.Fatalf("reading output: %v", err)
 	}
 	got := string(content)
-	for _, want := range []string{"# --- Go ---", "# --- macOS ---", "# --- VisualStudioCode ---", "go.work"} {
+	for _, want := range []string{"# Go ---", "# macOS ---", "# VisualStudioCode ---", "go.work"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
@@ -62,8 +62,8 @@ func TestGenerateKeepsUserOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	vscode := strings.Index(stdout, "# --- VisualStudioCode ---")
-	golang := strings.Index(stdout, "# --- Go ---")
+	vscode := strings.Index(stdout, "# VisualStudioCode ---")
+	golang := strings.Index(stdout, "# Go ---")
 	if vscode < 0 || golang < 0 || vscode > golang {
 		t.Errorf("blocks are out of order:\n%s", stdout)
 	}
@@ -77,7 +77,7 @@ func TestGenerateStdoutWritesNoFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if !strings.Contains(stdout, "# --- Go ---") {
+	if !strings.Contains(stdout, "# Go ---") {
 		t.Errorf("stdout = %q, want the generated file", stdout)
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
@@ -115,7 +115,7 @@ func TestGenerateForceOverwrites(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	content, _ := os.ReadFile(dest)
-	if !strings.Contains(string(content), "# --- Go ---") {
+	if !strings.Contains(string(content), "# Go ---") {
 		t.Errorf("file was not overwritten: %q", content)
 	}
 }
