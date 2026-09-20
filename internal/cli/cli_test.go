@@ -238,6 +238,41 @@ func TestUpdateRefreshesTheIndex(t *testing.T) {
 	}
 }
 
+func TestUpdateReportsUpToDate(t *testing.T) {
+	server := httptest.NewServer(fakeUpstreamHandler(map[string]string{"Go": "go\n"}))
+	t.Cleanup(server.Close)
+
+	opts := &options{client: &upstream.Client{
+		HTTP:    server.Client(),
+		APIBase: server.URL,
+		RawBase: server.URL,
+	}}
+
+	// run's own cache dir is fresh on every call, but a second `update`
+	// only has nothing to report when it sees the first one's cache, so
+	// both invocations here share one directory explicitly.
+	dir := t.TempDir()
+	runUpdate := func() string {
+		t.Helper()
+		root := newRoot(opts)
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&bytes.Buffer{})
+		root.SetIn(&bytes.Buffer{})
+		root.SetArgs([]string{"--cache-dir", dir, "update"})
+		if err := root.Execute(); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		return out.String()
+	}
+
+	runUpdate()
+	stdout := runUpdate()
+	if !strings.Contains(stdout, "up to date") {
+		t.Errorf("stdout = %q, want it to report being up to date", stdout)
+	}
+}
+
 func TestUpdateOfflineFails(t *testing.T) {
 	if _, _, err := run(t, nil, "update", "--offline"); err == nil {
 		t.Error("update succeeded offline, want an error")

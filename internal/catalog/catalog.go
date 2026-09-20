@@ -275,6 +275,12 @@ type UpdateResult struct {
 	Dropped []string
 }
 
+// UpToDate reports whether the update found nothing to change: no template
+// was added or removed upstream, and no cached content needed refetching.
+func (r UpdateResult) UpToDate() bool {
+	return len(r.Added) == 0 && len(r.Removed) == 0 && r.Refetched == 0 && len(r.Dropped) == 0
+}
+
 // Update refreshes the template list from upstream and re-downloads every
 // template already in the cache, so a later run works offline with current
 // content.

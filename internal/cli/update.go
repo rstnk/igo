@@ -31,7 +31,11 @@ change only when igo itself is rebuilt.`,
 			}
 
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "%d %s available\n", result.Templates, plural(result.Templates, "template"))
+			fmt.Fprintf(out, "%d %s available", result.Templates, plural(result.Templates, "template"))
+			if result.UpToDate() {
+				fmt.Fprint(out, " (up to date)")
+			}
+			fmt.Fprintln(out)
 			report(out, "added", result.Added)
 			report(out, "removed upstream", result.Removed)
 			if result.Refetched > 0 {

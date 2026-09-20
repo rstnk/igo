@@ -376,6 +376,9 @@ func TestUpdate(t *testing.T) {
 	if !cat.FreshIndex() {
 		t.Error("FreshIndex() = false after an update")
 	}
+	if result.UpToDate() {
+		t.Error("UpToDate() = true, want false when templates were added, removed, and refetched")
+	}
 
 	// The refreshed list is live immediately, without a new process.
 	if _, err := cat.Resolve("zig"); err != nil {
@@ -402,6 +405,26 @@ func TestUpdateDropsTemplatesGoneFromUpstream(t *testing.T) {
 	}
 	if _, _, err := cat.cache.Get("Retired"); !errors.Is(err, cache.ErrMiss) {
 		t.Errorf("Retired is still cached: %v", err)
+	}
+}
+
+func TestUpdateResultUpToDate(t *testing.T) {
+	fake := newFakeUpstream(t, map[string]string{"Rust": "target/\n"})
+	cat := newCatalog(t, []string{"Rust"}, fake.client, false)
+	ctx := t.Context()
+
+	if _, err := cat.Update(ctx); err != nil {
+		t.Fatalf("first Update: %v", err)
+	}
+
+	// Nothing changed upstream and nothing was cached, so a second run has
+	// nothing to add, remove, refetch, or drop.
+	result, err := cat.Update(ctx)
+	if err != nil {
+		t.Fatalf("second Update: %v", err)
+	}
+	if !result.UpToDate() {
+		t.Errorf("UpToDate() = false, want true for %+v", result)
 	}
 }
 
