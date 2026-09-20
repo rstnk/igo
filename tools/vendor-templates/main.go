@@ -3,6 +3,9 @@
 // It writes two things: the .gitignore files for igo's embedded core set,
 // and index.txt, the full list of template paths upstream offers. The index
 // is what lets `igo list` and typo suggestions work without a network call.
+// A core file with a patch under patches/ gets that patch reapplied after
+// every fetch, so a hand customization survives re-vendoring instead of
+// being overwritten by upstream's content; see patches/README.md.
 //
 // Run it via `go generate ./templates` or `make vendor`.
 package main
@@ -73,10 +76,15 @@ func run() error {
 		if !available[p] {
 			return fmt.Errorf("core template %q no longer exists upstream", p)
 		}
-		if err := fetchTemplate(sha, p, outDir); err != nil {
+		patched, err := fetchTemplate(sha, p, outDir)
+		if err != nil {
 			return err
 		}
-		fmt.Printf("embedded %s\n", p)
+		if patched {
+			fmt.Printf("embedded %s (patched)\n", p)
+		} else {
+			fmt.Printf("embedded %s\n", p)
+		}
 	}
 
 	// embedded.txt maps the flat files above back to their upstream paths,
@@ -141,17 +149,25 @@ func writeIndex(dest, sha string, paths []string) error {
 }
 
 // fetchTemplate downloads one template pinned to sha, so a snapshot always
-// matches the index it shipped with.
-func fetchTemplate(sha, tmplPath, outDir string) error {
+// matches the index it shipped with, then applies that template's patch if
+// it has one. It reports whether a patch was applied.
+func fetchTemplate(sha, tmplPath, outDir string) (bool, error) {
 	body, err := get(fmt.Sprintf("%s/%s/%s%s", rawBase, sha, tmplPath, ext))
 	if err != nil {
-		return fmt.Errorf("fetching %s: %w", tmplPath, err)
+		return false, fmt.Errorf("fetching %s: %w", tmplPath, err)
 	}
-	dest := filepath.Join(outDir, path.Base(tmplPath)+ext)
+
+	name := path.Base(tmplPath)
+	body, patched, err := applyPatches(name, body)
+	if err != nil {
+		return false, err
+	}
+
+	dest := filepath.Join(outDir, name+ext)
 	if err := os.WriteFile(dest, body, 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", dest, err)
+		return false, fmt.Errorf("writing %s: %w", dest, err)
 	}
-	return nil
+	return patched, nil
 }
 
 func get(url string) ([]byte, error) {

@@ -1,0 +1,10 @@
+[
+  {
+    "old": "# Dependency directories (remove the comment below to include it)\n# vendor/\n",
+    "new": "# Dependency directory\nvendor/\n"
+  },
+  {
+    "old": "# Editor/IDE\n# .idea/\n# .vscode/\n",
+    "new": "# Bin directory\nbin/\n"
+  }
+]
