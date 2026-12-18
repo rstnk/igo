@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -278,7 +280,7 @@ func TestLoadAllRejectsTyposBeforeFetching(t *testing.T) {
 	}
 }
 
-func TestLoadAllDropsRepeats(t *testing.T) {
+func TestLoadAllDropsAdjacentRepeats(t *testing.T) {
 	cat := newCatalog(t, nil, nil, true)
 
 	loaded, err := cat.LoadAll(t.Context(), []string{"go", "Go", "golang", "python"})
@@ -492,4 +494,75 @@ func TestEditDistance(t *testing.T) {
 
 func containsString(items []string, want string) bool {
 	return slices.Contains(items, want)
+}
+
+func TestLoadAllKeepsNonAdjacentRepeats(t *testing.T) {
+	cat := newCatalog(t, nil, nil, true)
+	loaded, err := cat.LoadAll(t.Context(), []string{"go", "python", "golang"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 3 || loaded[0].Path != "Go" || loaded[1].Path != "Python" || loaded[2].Path != "Go" {
+		t.Fatalf("unexpected template order: %+v", loaded)
+	}
+}
+
+func TestUpdateDownloadFailureKeepsExistingCache(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/git/trees/main":
+			_, _ = w.Write([]byte(`{"tree":[{"path":"A.gitignore","type":"blob"},{"path":"B.gitignore","type":"blob"},{"path":"New.gitignore","type":"blob"}]}`))
+		case "/A.gitignore":
+			_, _ = w.Write([]byte("new A"))
+		default:
+			http.Error(w, "failed", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := &upstream.Client{HTTP: server.Client(), APIBase: server.URL, RawBase: server.URL}
+	cat := newCatalog(t, []string{"A", "B", "Retired"}, client, false)
+	for _, path := range []string{"A", "B", "Retired"} {
+		if err := cat.cache.Put(path, []byte("old "+path), cache.Entry{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := cat.Update(t.Context()); err == nil {
+		t.Fatal("expected download error")
+	}
+	for _, path := range []string{"A", "B", "Retired"} {
+		got, _, err := cat.cache.Get(path)
+		if err != nil || string(got) != "old "+path {
+			t.Errorf("%s = %q, %v; want original content", path, got, err)
+		}
+	}
+	index, err := cat.cache.Index()
+	if err != nil || !slices.Equal(index, []string{"A", "B", "Retired"}) {
+		t.Errorf("index = %v, %v; want original index", index, err)
+	}
+	if _, err := cat.Resolve("New"); err == nil {
+		t.Error("in-memory index changed after failed update")
+	}
+}
+
+func TestUpdateRepairsMissingSidecar(t *testing.T) {
+	fake := newFakeUpstream(t, map[string]string{"Rust": "new content"})
+	cat := newCatalog(t, []string{"Rust"}, fake.client, false)
+	if err := cat.cache.Put("Rust", []byte("old content"), cache.Entry{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(cat.cache.Dir(), "Rust.gitignore.json")); err != nil {
+		t.Fatal(err)
+	}
+	listings, err := cat.List()
+	if err != nil || len(listings) != 1 || !listings[0].Cached {
+		t.Fatalf("listings = %+v, %v", listings, err)
+	}
+	result, err := cat.Update(t.Context())
+	if err != nil || result.Refetched != 1 {
+		t.Fatalf("update = %+v, %v", result, err)
+	}
+	content, entry, err := cat.cache.Get("Rust")
+	if err != nil || string(content) != "new content" || entry.URL == "" {
+		t.Errorf("cache = %q, %+v, %v", content, entry, err)
+	}
 }

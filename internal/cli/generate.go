@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/rstnk/igo/internal/catalog"
+	"github.com/rstnk/igo/internal/fileutil"
 	"github.com/rstnk/igo/internal/merge"
 )
 
@@ -86,11 +87,24 @@ func runGenerate(cmd *cobra.Command, opts *options, gen *generateFlags, names []
 // An identical existing file is left alone; a differing one needs --force
 // or, on a terminal, a yes.
 func writeOutput(cmd *cobra.Command, gen *generateFlags, content string) (bool, error) {
+	info, err := os.Lstat(gen.output)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := fileutil.WriteAtomic(gen.output, []byte(content), 0o644, false); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking %s: %w", gen.output, err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a regular file; refusing to replace it", gen.output)
+	}
 	existing, err := os.ReadFile(gen.output)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
+	if err != nil {
 		return false, fmt.Errorf("reading %s: %w", gen.output, err)
+	}
+	switch {
 	case string(existing) == content:
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s is already up to date\n", gen.output)
 		return false, nil
@@ -106,8 +120,18 @@ func writeOutput(cmd *cobra.Command, gen *generateFlags, content string) (bool, 
 		}
 	}
 
-	if err := os.WriteFile(gen.output, []byte(content), 0o644); err != nil {
-		return false, fmt.Errorf("writing %s: %w", gen.output, err)
+	// Refuse a file replaced or edited while the overwrite was being
+	// confirmed. The final rename publishes the complete new contents.
+	latest, err := os.Lstat(gen.output)
+	if err != nil || !latest.Mode().IsRegular() || !os.SameFile(info, latest) {
+		return false, fmt.Errorf("%s changed during generation; try again", gen.output)
+	}
+	current, err := os.ReadFile(gen.output)
+	if err != nil || string(current) != string(existing) {
+		return false, fmt.Errorf("%s changed during generation; try again", gen.output)
+	}
+	if err := fileutil.WriteAtomic(gen.output, []byte(content), latest.Mode().Perm(), true); err != nil {
+		return false, err
 	}
 	return true, nil
 }

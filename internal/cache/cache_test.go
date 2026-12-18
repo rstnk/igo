@@ -179,12 +179,13 @@ func TestClear(t *testing.T) {
 }
 
 func TestDefaultDirPrefersXDG(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", "/custom/cache")
+	base := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", base)
 	got, err := DefaultDir()
 	if err != nil {
 		t.Fatalf("DefaultDir: %v", err)
 	}
-	if want := filepath.Join("/custom/cache", "igo"); got != want {
+	if want := filepath.Join(base, "igo"); got != want {
 		t.Errorf("DefaultDir() = %q, want %q", got, want)
 	}
 }
@@ -199,5 +200,38 @@ func TestDefaultDirIgnoresRelativeXDG(t *testing.T) {
 	}
 	if got == filepath.Join("relative/path", "igo") {
 		t.Errorf("DefaultDir() honoured a relative XDG_CACHE_HOME: %q", got)
+	}
+}
+
+func TestEntriesRecoverFromMissingAndInvalidMetadata(t *testing.T) {
+	c := newTestCache(t)
+	for _, path := range []string{"A", "B", "C", "Orphan"} {
+		if err := c.Put(path, []byte("x\n"), Entry{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"A.gitignore.json", "Orphan.gitignore"} {
+		if err := os.Remove(filepath.Join(c.Dir(), file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for file, content := range map[string]string{
+		"B.gitignore.json": "{broken",
+		"C.gitignore.json": `{"path":"SomethingElse"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(c.Dir(), file), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := c.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, e := range entries {
+		paths = append(paths, e.Path)
+	}
+	if want := []string{"A", "B", "C"}; !slices.Equal(paths, want) {
+		t.Errorf("paths = %v, want %v", paths, want)
 	}
 }
