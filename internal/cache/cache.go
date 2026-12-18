@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -50,8 +51,23 @@ func New(dir string) (*Cache, error) {
 // DefaultDir is $XDG_CACHE_HOME/igo when that variable is set, and the
 // platform's own cache location otherwise.
 func DefaultDir() (string, error) {
-	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" && filepath.IsAbs(xdg) {
+	xdg := os.Getenv("XDG_CACHE_HOME")
+	if xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "igo"), nil
+	}
+	// On Unix, UserCacheDir also reads XDG_CACHE_HOME. Ignore a relative
+	// value without modifying the process environment.
+	if xdg != "" {
+		switch runtime.GOOS {
+		case "darwin", "ios", "windows", "plan9":
+			// These platforms have different cache directory conventions.
+		default:
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("locating cache directory: %w", err)
+			}
+			return filepath.Join(home, ".cache", "igo"), nil
+		}
 	}
 	base, err := os.UserCacheDir()
 	if err != nil {

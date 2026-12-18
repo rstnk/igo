@@ -193,13 +193,18 @@ func TestDefaultDirPrefersXDG(t *testing.T) {
 func TestDefaultDirIgnoresRelativeXDG(t *testing.T) {
 	// The spec calls XDG_CACHE_HOME absolute; a relative value would put
 	// the cache wherever the user happened to be standing.
+	t.Setenv("XDG_CACHE_HOME", "")
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("UserCacheDir: %v", err)
+	}
 	t.Setenv("XDG_CACHE_HOME", "relative/path")
 	got, err := DefaultDir()
 	if err != nil {
 		t.Fatalf("DefaultDir: %v", err)
 	}
-	if got == filepath.Join("relative/path", "igo") {
-		t.Errorf("DefaultDir() honoured a relative XDG_CACHE_HOME: %q", got)
+	if want := filepath.Join(base, "igo"); got != want {
+		t.Errorf("DefaultDir() = %q, want %q", got, want)
 	}
 }
 
