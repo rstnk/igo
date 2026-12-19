@@ -213,12 +213,12 @@ func (c *Catalog) LoadAll(ctx context.Context, names []string) ([]Template, erro
 	}
 
 	loaded := make([]Template, 0, len(paths))
-	seen := make(map[string]bool, len(paths))
-	for _, upstreamPath := range paths {
-		if seen[upstreamPath] {
+	// Adjacent duplicate templates are redundant; non-adjacent repeats
+	// can override an intervening template and must keep their position.
+	for i, upstreamPath := range paths {
+		if i > 0 && paths[i-1] == upstreamPath {
 			continue
 		}
-		seen[upstreamPath] = true
 		tmpl, err := c.loadPath(ctx, upstreamPath)
 		if err != nil {
 			return nil, err
@@ -298,12 +298,6 @@ func (c *Catalog) Update(ctx context.Context) (UpdateResult, error) {
 		Added:     missing(index, c.index),
 		Removed:   missing(c.index, index),
 	}
-	if err := c.cache.PutIndex(index, upstream.Repo); err != nil {
-		return UpdateResult{}, err
-	}
-	c.setIndex(index)
-	c.fresh = true
-
 	entries, err := c.cache.Entries()
 	if err != nil {
 		return UpdateResult{}, err
@@ -313,24 +307,52 @@ func (c *Catalog) Update(ctx context.Context) (UpdateResult, error) {
 		current[p] = true
 	}
 
+	// Stage all network results before modifying the existing cache.
+	// A rate limit, cancellation, or failed download must not advance
+	// the index or overwrite any already-cached content.
+	type download struct {
+		path    string
+		content []byte
+		meta    cache.Entry
+	}
+	var staged []download
+	var obsolete []string
 	for _, entry := range entries {
 		if !current[entry.Path] {
-			// Gone upstream: resolution would refuse the name anyway, so
-			// leaving the file behind only wastes space.
-			if err := c.cache.Remove(entry.Path); err != nil {
-				return result, err
-			}
-			result.Dropped = append(result.Dropped, entry.Path)
+			obsolete = append(obsolete, entry.Path)
 			continue
 		}
 		content, url, err := c.client.Template(ctx, entry.Path)
 		if err != nil {
 			return result, err
 		}
-		if err := c.cache.Put(entry.Path, content, cache.Entry{URL: url, FetchedAt: time.Now().UTC()}); err != nil {
+		staged = append(staged, download{
+			path:    entry.Path,
+			content: content,
+			meta:    cache.Entry{URL: url, FetchedAt: time.Now().UTC()},
+		})
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	// Individual replacements are atomic; publish the new index only
+	// after every download has been successfully stored.
+	for _, item := range staged {
+		if err := c.cache.Put(item.path, item.content, item.meta); err != nil {
 			return result, err
 		}
 		result.Refetched++
+	}
+	if err := c.cache.PutIndex(index, upstream.Repo); err != nil {
+		return result, err
+	}
+	c.setIndex(index)
+	c.fresh = true
+	for _, path := range obsolete {
+		if err := c.cache.Remove(path); err != nil {
+			return result, err
+		}
+		result.Dropped = append(result.Dropped, path)
 	}
 	return result, nil
 }

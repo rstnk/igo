@@ -21,6 +21,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/rstnk/igo/internal/fileutil"
 )
 
 const (
@@ -63,37 +65,61 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := writeIndex(filepath.Join(outDir, "index.txt"), sha, paths); err != nil {
-		return err
-	}
-	fmt.Printf("index.txt: %d templates at %s\n", len(paths), sha[:12])
+	return writeSnapshot(outDir, sha, paths, core, fetchTemplate)
+}
 
+// writeSnapshot validates and stages all upstream content before replacing
+// any vendored files, so a failed download or patch leaves the snapshot
+// untouched. Each individual file replacement is atomic.
+func writeSnapshot(outDir, sha string, paths, core []string, fetch func(string, string) ([]byte, bool, error)) error {
 	available := make(map[string]bool, len(paths))
 	for _, p := range paths {
 		available[p] = true
 	}
+	type template struct {
+		path    string
+		content []byte
+		patched bool
+	}
+	var staged []template
+	names := make(map[string]bool, len(core))
 	for _, p := range core {
 		if !available[p] {
 			return fmt.Errorf("core template %q no longer exists upstream", p)
 		}
-		patched, err := fetchTemplate(sha, p, outDir)
+		base := strings.ToLower(path.Base(p))
+		if names[base] {
+			return fmt.Errorf("duplicate embedded template base name %q", base)
+		}
+		names[base] = true
+		body, patched, err := fetch(sha, p)
 		if err != nil {
 			return err
 		}
-		if patched {
-			fmt.Printf("embedded %s (patched)\n", p)
+		staged = append(staged, template{path: p, content: body, patched: patched})
+	}
+
+	for _, item := range staged {
+		dest := filepath.Join(outDir, path.Base(item.path)+ext)
+		if err := fileutil.WriteAtomic(dest, item.content, 0o644, true); err != nil {
+			return err
+		}
+		if item.patched {
+			fmt.Printf("embedded %s (patched)\n", item.path)
 		} else {
-			fmt.Printf("embedded %s\n", p)
+			fmt.Printf("embedded %s\n", item.path)
 		}
 	}
 
-	// embedded.txt maps the flat files above back to their upstream paths,
-	// so resolution never has to guess which path a base name came from.
+	// Publish the manifest and index after the template files.
 	manifest := strings.Join(core, "\n") + "\n"
-	dest := filepath.Join(outDir, "embedded.txt")
-	if err := os.WriteFile(dest, []byte(manifest), 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", dest, err)
+	if err := fileutil.WriteAtomic(filepath.Join(outDir, "embedded.txt"), []byte(manifest), 0o644, true); err != nil {
+		return err
 	}
+	if err := writeIndex(filepath.Join(outDir, "index.txt"), sha, paths); err != nil {
+		return err
+	}
+	fmt.Printf("index.txt: %d templates at %s\n", len(paths), sha[:min(len(sha), 12)])
 	return nil
 }
 
@@ -142,7 +168,7 @@ func writeIndex(dest, sha string, paths []string) error {
 		b.WriteString(p)
 		b.WriteByte('\n')
 	}
-	if err := os.WriteFile(dest, []byte(b.String()), 0o644); err != nil {
+	if err := fileutil.WriteAtomic(dest, []byte(b.String()), 0o644, true); err != nil {
 		return fmt.Errorf("writing %s: %w", dest, err)
 	}
 	return nil
@@ -151,23 +177,12 @@ func writeIndex(dest, sha string, paths []string) error {
 // fetchTemplate downloads one template pinned to sha, so a snapshot always
 // matches the index it shipped with, then applies that template's patch if
 // it has one. It reports whether a patch was applied.
-func fetchTemplate(sha, tmplPath, outDir string) (bool, error) {
+func fetchTemplate(sha, tmplPath string) ([]byte, bool, error) {
 	body, err := get(fmt.Sprintf("%s/%s/%s%s", rawBase, sha, tmplPath, ext))
 	if err != nil {
-		return false, fmt.Errorf("fetching %s: %w", tmplPath, err)
+		return nil, false, fmt.Errorf("fetching %s: %w", tmplPath, err)
 	}
-
-	name := path.Base(tmplPath)
-	body, patched, err := applyPatches(name, body)
-	if err != nil {
-		return false, err
-	}
-
-	dest := filepath.Join(outDir, name+ext)
-	if err := os.WriteFile(dest, body, 0o644); err != nil {
-		return false, fmt.Errorf("writing %s: %w", dest, err)
-	}
-	return patched, nil
+	return applyPatches(path.Base(tmplPath), body)
 }
 
 func get(url string) ([]byte, error) {

@@ -25,7 +25,7 @@ test: ## Run all tests
 .PHONY: lint
 lint: ## Run go vet (and staticcheck when installed)
 	go vet ./...
-	@command -v staticcheck >/dev/null 2>&1 && staticcheck ./... || echo "staticcheck not installed, skipping"
+	@if command -v staticcheck >/dev/null 2>&1; then staticcheck ./...; else echo "staticcheck not installed, skipping"; fi
 
 .PHONY: fmt
 fmt: ## Format all Go files

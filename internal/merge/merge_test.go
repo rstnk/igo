@@ -1,6 +1,9 @@
 package merge
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -142,18 +145,33 @@ func TestMergeHeaderWidth(t *testing.T) {
 	}
 }
 
-// A pattern that only differs by surrounding whitespace is the same
-// pattern, but the first spelling is what gets written out.
-func TestMergeDedupeIgnoresSurroundingSpace(t *testing.T) {
+// Leading whitespace is significant to Git, including before a #.
+func TestMergePreservesSignificantWhitespace(t *testing.T) {
+	got := Merge([]Block{{Name: "A", Content: "*.log\n  *.log  \n  #file\n\\#literal\n\\!literal\n"}})
+	for _, want := range []string{"*.log\n", "  *.log  \n", "  #file\n", "\\#literal\n", "\\!literal\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+}
+
+func TestMergePreservesRepeatedRulesAfterOverrides(t *testing.T) {
+	for _, rules := range []string{
+		"*.log\n!important.log\n*.log\n",
+		"!important.log\n*.log\n!important.log\n",
+	} {
+		got := Merge([]Block{{Name: "A", Content: rules}})
+		if !strings.HasSuffix(got, rules) {
+			t.Errorf("rule order changed: %q, want suffix %q", got, rules)
+		}
+	}
 	got := Merge([]Block{
 		{Name: "A", Content: "*.log\n"},
-		{Name: "B", Content: "  *.log  \n*.tmp\n"},
+		{Name: "B", Content: "!important.log\n"},
+		{Name: "C", Content: "*.log\n"},
 	})
-	if strings.Count(got, "*.log") != 1 {
-		t.Errorf("expected *.log once, got:\n%s", got)
-	}
-	if !strings.Contains(got, "*.tmp") {
-		t.Errorf("expected *.tmp to survive, got:\n%s", got)
+	if strings.Count(got, "*.log\n") != 2 {
+		t.Errorf("last rule was lost across blocks: %q", got)
 	}
 }
 
@@ -170,5 +188,53 @@ func TestMergeNoBlocks(t *testing.T) {
 	got := Merge(nil)
 	if got != "" {
 		t.Errorf("got %q, want empty string", got)
+	}
+}
+
+// Compare actual Git decisions for the original rules and merged output.
+func TestMergePreservesGitIgnoreDecisions(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	run := func(args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), git, args...)
+		cmd.Dir = dir
+		return cmd
+	}
+	if out, err := run("init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	blocks := []Block{
+		{Name: "A", Content: "*.log\n!important.log\n"},
+		{Name: "B", Content: "*.log\n!special.log\n  special.log\n  #file\n"},
+	}
+	paths := []string{"important.log", "special.log", "  special.log", "  #file", "regular.txt"}
+	decisions := func(content string) []bool {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var ignored []bool
+		for _, path := range paths {
+			err := run("-c", "core.excludesfile="+filepath.Join(dir, "no-global-ignore"), "check-ignore", "-q", "--no-index", "--", path).Run()
+			if err == nil {
+				ignored = append(ignored, true)
+				continue
+			}
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+				t.Fatalf("git check-ignore %q: %v", path, err)
+			}
+			ignored = append(ignored, false)
+		}
+		return ignored
+	}
+	want := decisions(blocks[0].Content + blocks[1].Content)
+	got := decisions(Merge(blocks))
+	for i, path := range paths {
+		if got[i] != want[i] {
+			t.Errorf("%q ignored = %v, want %v", path, got[i], want[i])
+		}
 	}
 }

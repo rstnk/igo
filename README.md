@@ -92,6 +92,8 @@ current content.
 - Identical content is a no-op, so re-running is always safe.
 - Different content prompts on a terminal, and fails elsewhere. Pass
   `--force` to skip the question.
+- Completed output is published atomically on supported filesystems.
+  Symbolic links and other non-regular output paths are refused.
 
 ## How templates are combined
 
@@ -109,10 +111,10 @@ source:
 ...
 ```
 
-A pattern that already appeared in an earlier block is dropped. When that
-empties out a group of patterns, its comments go too, so the file never
-explains rules that aren't there. Blank-line structure inside each template
-is preserved.
+Only consecutive identical rules are deduplicated. Repeated rules separated
+by another rule are retained, because Git uses the last matching rule.
+Significant whitespace and the order of patterns are preserved, as is the
+blank-line structure inside each template.
 
 ## Cache
 
@@ -121,7 +123,9 @@ and in the platform cache directory otherwise (`~/Library/Caches/igo` on
 macOS, `~/.cache/igo` on Linux). Each template is stored under its upstream
 path with a sidecar `.json` recording the source URL and fetch time.
 
-Cached templates are reused until you run `igo update`.
+Cached templates are reused until you run `igo update`. Missing or invalid
+metadata does not make a readable template unusable. Updates stage all
+network downloads before modifying the cache.
 
 ## Development
 

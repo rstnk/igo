@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -309,4 +310,40 @@ func fakeUpstreamHandler(contents map[string]string) http.Handler {
 		_, _ = w.Write([]byte(content))
 	})
 	return mux
+}
+
+func TestGenerateForcePreservesPermissions(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), ".gitignore")
+	if err := os.WriteFile(dest, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := run(t, nil, "go", "--offline", "--force", "-o", dest); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("permissions = %o, want 600", info.Mode().Perm())
+	}
+}
+
+func TestGenerateRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "actual")
+	dest := filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(target, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, dest); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, _, err := run(t, nil, "go", "--offline", "--force", "-o", dest); err == nil {
+		t.Fatal("expected refusal to replace symlink")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "old" {
+		t.Fatalf("target = %q, %v", got, err)
+	}
 }

@@ -11,8 +11,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	"github.com/rstnk/igo/internal/fileutil"
 )
 
 // ErrMiss means the entry is not cached.
@@ -48,8 +51,23 @@ func New(dir string) (*Cache, error) {
 // DefaultDir is $XDG_CACHE_HOME/igo when that variable is set, and the
 // platform's own cache location otherwise.
 func DefaultDir() (string, error) {
-	if xdg := os.Getenv("XDG_CACHE_HOME"); xdg != "" && filepath.IsAbs(xdg) {
+	xdg := os.Getenv("XDG_CACHE_HOME")
+	if xdg != "" && filepath.IsAbs(xdg) {
 		return filepath.Join(xdg, "igo"), nil
+	}
+	// On Unix, UserCacheDir also reads XDG_CACHE_HOME. Ignore a relative
+	// value without modifying the process environment.
+	if xdg != "" {
+		switch runtime.GOOS {
+		case "darwin", "ios", "windows", "plan9":
+			// These platforms have different cache directory conventions.
+		default:
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("locating cache directory: %w", err)
+			}
+			return filepath.Join(home, ".cache", "igo"), nil
+		}
 	}
 	base, err := os.UserCacheDir()
 	if err != nil {
@@ -84,14 +102,19 @@ func (c *Cache) Get(path string) ([]byte, Entry, error) {
 
 	// A readable template with unreadable metadata is still usable; the
 	// content is what generation needs.
+	return content, readEntry(file, path), nil
+}
+
+// readEntry treats metadata as advisory. The path on disk is authoritative.
+func readEntry(file, path string) Entry {
 	var entry Entry
 	if raw, err := os.ReadFile(file + metaExt); err == nil {
-		_ = json.Unmarshal(raw, &entry)
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			entry = Entry{}
+		}
 	}
-	if entry.Path == "" {
-		entry.Path = path
-	}
-	return content, entry, nil
+	entry.Path = path
+	return entry
 }
 
 // Put stores content for an upstream template path along with its metadata.
@@ -103,7 +126,7 @@ func (c *Cache) Put(path string, content []byte, entry Entry) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return fmt.Errorf("creating cache directory: %w", err)
 	}
-	if err := writeAtomic(file, content); err != nil {
+	if err := fileutil.WriteAtomic(file, content, 0o644, true); err != nil {
 		return err
 	}
 
@@ -112,7 +135,7 @@ func (c *Cache) Put(path string, content []byte, entry Entry) error {
 	if err != nil {
 		return fmt.Errorf("encoding metadata for %s: %w", path, err)
 	}
-	return writeAtomic(file+metaExt, append(meta, '\n'))
+	return fileutil.WriteAtomic(file+metaExt, append(meta, '\n'), 0o644, true)
 }
 
 // Index returns the cached copy of the upstream template list, or ErrMiss
@@ -149,30 +172,31 @@ func (c *Cache) PutIndex(paths []string, source string) error {
 		b.WriteString(p)
 		b.WriteByte('\n')
 	}
-	return writeAtomic(filepath.Join(c.dir, indexTxt), []byte(b.String()))
+	return fileutil.WriteAtomic(filepath.Join(c.dir, indexTxt), []byte(b.String()), 0o644, true)
 }
 
-// Entries lists the metadata of every cached template, sorted by path.
+// Entries lists actual cached templates, even if their sidecars are missing
+// or unreadable. Orphan metadata files do not count as cached content.
 func (c *Cache) Entries() ([]Entry, error) {
 	var entries []Entry
-	err := filepath.WalkDir(c.dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ext+metaExt) {
+	err := filepath.WalkDir(c.dir, func(file string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if file == c.dir && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
-		raw, err := os.ReadFile(path)
+		if !d.Type().IsRegular() || !strings.HasSuffix(file, ext) {
+			return nil
+		}
+		rel, err := filepath.Rel(c.dir, file)
 		if err != nil {
 			return err
 		}
-		var entry Entry
-		if err := json.Unmarshal(raw, &entry); err != nil {
-			return fmt.Errorf("parsing %s: %w", path, err)
-		}
-		entries = append(entries, entry)
+		path := strings.TrimSuffix(filepath.ToSlash(rel), ext)
+		entries = append(entries, readEntry(file, path))
 		return nil
 	})
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("scanning cache: %w", err)
 	}
@@ -205,34 +229,9 @@ func (c *Cache) Clear() error {
 // templatePath maps an upstream path to a file inside the cache, refusing
 // anything that would escape the cache root.
 func (c *Cache) templatePath(path string) (string, error) {
-	clean := filepath.Clean(filepath.FromSlash(path))
-	if path == "" || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+	local, err := filepath.Localize(path)
+	if err != nil || path == "." {
 		return "", fmt.Errorf("invalid template path %q", path)
 	}
-	return filepath.Join(c.dir, clean+ext), nil
-}
-
-// writeAtomic replaces dest via a temp file and rename, so an interrupted
-// run never leaves a half-written template behind.
-func writeAtomic(dest string, content []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(dest), "."+filepath.Base(dest)+".tmp*")
-	if err != nil {
-		return fmt.Errorf("creating temp file for %s: %w", dest, err)
-	}
-	defer os.Remove(tmp.Name())
-
-	if _, err := tmp.Write(content); err != nil {
-		tmp.Close()
-		return fmt.Errorf("writing %s: %w", dest, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("writing %s: %w", dest, err)
-	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", dest, err)
-	}
-	if err := os.Rename(tmp.Name(), dest); err != nil {
-		return fmt.Errorf("writing %s: %w", dest, err)
-	}
-	return nil
+	return filepath.Join(c.dir, local+ext), nil
 }

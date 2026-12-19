@@ -1,9 +1,8 @@
 // Package merge combines several gitignore templates into one file.
 //
 // Templates are emitted in the order the user asked for them, each under a
-// header naming its source. A pattern that already appeared in an earlier
-// block is dropped; when that empties out a paragraph, its comments go too,
-// so the result has no headings left explaining rules that aren't there.
+// header naming its source. Only consecutive identical patterns are dropped:
+// intervening rules may change Git's last-matching-pattern semantics.
 package merge
 
 import (
@@ -27,9 +26,9 @@ type Block struct {
 func Merge(blocks []Block) string {
 	var out strings.Builder
 
-	seen := make(map[string]bool)
+	var previous pattern
 	for i, block := range blocks {
-		body := dedupe(block.Content, seen)
+		body := dedupe(block.Content, &previous)
 		if i > 0 {
 			out.WriteString("\n")
 		}
@@ -66,9 +65,15 @@ type paragraph struct {
 	lines []string
 }
 
-// dedupe drops pattern lines already present in seen, records the ones it
-// keeps, and discards any paragraph left with no patterns at all.
-func dedupe(content string, seen map[string]bool) string {
+// pattern tracks the last effective rule, across blocks and comments.
+type pattern struct {
+	line  string
+	valid bool
+}
+
+// dedupe drops only consecutive byte-identical rules. The last matching
+// rule wins in Git, so a duplicate separated by another rule must survive.
+func dedupe(content string, previous *pattern) string {
 	var kept []paragraph
 	for _, para := range paragraphs(content) {
 		var lines []string
@@ -79,11 +84,10 @@ func dedupe(content string, seen map[string]bool) string {
 				continue
 			}
 			patterns++
-			key := strings.TrimSpace(line)
-			if seen[key] {
+			if previous.valid && previous.line == line {
 				continue
 			}
-			seen[key] = true
+			*previous = pattern{line: line, valid: true}
 			survivors++
 			lines = append(lines, line)
 		}
@@ -116,7 +120,7 @@ func paragraphs(content string) []paragraph {
 
 	for line := range strings.Lines(content) {
 		line = strings.TrimRight(line, "\r\n")
-		if strings.TrimSpace(line) == "" {
+		if line == "" {
 			blanks++
 			current = -1
 			continue
@@ -132,5 +136,5 @@ func paragraphs(content string) []paragraph {
 }
 
 func isComment(line string) bool {
-	return strings.HasPrefix(strings.TrimLeft(line, " \t"), "#")
+	return strings.HasPrefix(line, "#")
 }
